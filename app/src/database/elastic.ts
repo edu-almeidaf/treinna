@@ -5,6 +5,11 @@ dotenv.config();
 
 const node = process.env.ELASTICSEARCH_NODE || "http://localhost:9200";
 
+// Tempo máximo de espera nas rotas que precisam responder mesmo com o ElasticSearch fora do ar
+export const LIMITE_ELASTIC_MS = 1500;
+// A escrita sincronizada espera o refresh do índice (refresh: "wait_for", até ~1 s)
+export const LIMITE_ELASTIC_ESCRITA_MS = 3000;
+
 let elasticClient: Client | null = null;
 
 export function getElasticClient(): Client {

@@ -5,8 +5,9 @@ import plansRoutes from "./plans.routes.js";
 import usersRoutes from "./users.routes.js";
 import pertoRoutes from "./perto.routes.js";
 import { getDb } from "../database/mongo.js";
-import { getRedisClient } from "../database/redis.js";
-import { getElasticClient } from "../database/elastic.js";
+import { getRedisClient, redisDisponivel, LIMITE_REDIS_MS } from "../database/redis.js";
+import { comLimite } from "../database/limite.js";
+import { getElasticClient, LIMITE_ELASTIC_MS } from "../database/elastic.js";
 
 const routes = Router();
 
@@ -30,8 +31,8 @@ routes.get("/health", async (req: Request, res: Response) => {
 
   // 2. Testar Redis
   try {
-    const redis = getRedisClient();
-    const pong = await redis.ping();
+    if (!redisDisponivel()) throw new Error("Redis fora do ar");
+    const pong = await comLimite(getRedisClient().ping(), LIMITE_REDIS_MS);
     status.bancos.redis = { status: "ONLINE", resposta: pong };
   } catch (err: any) {
     status.bancos.redis = { status: "OFFLINE", erro: err.message };
@@ -41,7 +42,7 @@ routes.get("/health", async (req: Request, res: Response) => {
   // 3. Testar Elasticsearch
   try {
     const elastic = getElasticClient();
-    const health = await elastic.cluster.health({});
+    const health = await comLimite(elastic.cluster.health({}, { requestTimeout: LIMITE_ELASTIC_MS, maxRetries: 0 }), LIMITE_ELASTIC_MS);
     status.bancos.elasticsearch = { status: "ONLINE", cluster_status: health.status };
   } catch (err: any) {
     status.bancos.elasticsearch = { status: "OFFLINE", erro: err.message };

@@ -2,7 +2,7 @@ import express, { Request, Response } from "express";
 import cors from "cors";
 import dotenv from "dotenv";
 import routes from "./routes/index.js";
-import { connectMongo, closeMongo } from "./database/mongo.js";
+import { connectMongoComRetentativa, closeMongo } from "./database/mongo.js";
 import { connectRedis, closeRedis } from "./database/redis.js";
 import { connectElastic, closeElastic } from "./database/elastic.js";
 
@@ -46,11 +46,8 @@ async function bootstrap() {
   console.log("  Iniciando conexões com os bancos NoSQL...");
   console.log("=======================================================");
 
-  try {
-    await connectMongo();
-  } catch (err: any) {
-    console.error(`[MongoDB] Erro na inicialização: ${err.message}`);
-  }
+  // Não trava a subida: se o MongoDB ainda não respondeu, continua tentando em segundo plano
+  connectMongoComRetentativa();
 
   try {
     await connectRedis();

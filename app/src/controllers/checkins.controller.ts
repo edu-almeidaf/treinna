@@ -1,9 +1,25 @@
 import { Request, Response } from "express";
-import { ObjectId } from "mongodb";
+import { ObjectId, MongoWriteConcernError } from "mongodb";
 import { getCollection } from "../database/mongo.js";
-import { zsetIncr } from "../database/redis.js";
+import { zsetIncr, redisDisponivel, LIMITE_REDIS_MS } from "../database/redis.js";
+import { comLimite } from "../database/limite.js";
 
 const CHAVE_RANKING = "treinna:ranking:gyms";
+// O aluno precisa estar a até 200 m da academia para fazer o check-in
+const DISTANCIA_MAXIMA_CHECKIN_M = 200;
+// Check-in é dado que não pode ser perdido: só confirma depois que a maioria dos nós gravou
+const ESCRITA_CRITICA = { writeConcern: { w: "majority" as const, wtimeout: 5000 } };
+const idValido = (id: unknown) => typeof id === "string" && /^[0-9a-f]{24}$/i.test(id);
+
+// O MongoDB do ambiente é um nó só, que sempre confirma a maioria. Para demonstrar o
+// tratamento, ?simular_falha=confirmacao grava de verdade e depois lança o mesmo erro
+// que o driver lança quando a maioria não confirma a tempo (Módulo 10, experimento 3).
+function simularFalhaDeConfirmacao(req: Request) {
+  if (req.query.simular_falha !== "confirmacao") return;
+  throw new MongoWriteConcernError({
+    writeConcernError: { code: 64, codeName: "WriteConcernFailed", errmsg: "waiting for replication timed out (simulado)" },
+  } as any);
+}
 
 export class CheckinsController {
   static async historicoUsuario(req: Request, res: Response): Promise<void> {
@@ -17,6 +33,84 @@ export class CheckinsController {
       res.json(checkins);
     } catch (err: any) {
       res.status(500).json({ erro: err.message });
+    }
+  }
+
+  /**
+   * POST /api/checkins
+   * Body: { "user_id": "...", "gym_id": "...", "lat": -25.3953, "lon": -51.4628 }
+   */
+  static async criar(req: Request, res: Response): Promise<void> {
+    const { user_id, gym_id, lat, lon } = req.body ?? {};
+    if (!idValido(user_id) || !idValido(gym_id) || lat === undefined || lon === undefined
+      || Number.isNaN(Number(lat)) || Number.isNaN(Number(lon))) {
+      res.status(400).json({ erro: "Informe 'user_id', 'gym_id' (ObjectId) e a posição do aluno em 'lat' e 'lon'." });
+      return;
+    }
+
+    try {
+      const usuario = await getCollection("users").findOne({ _id: new ObjectId(user_id) }, { projection: { nome: 1 } });
+      if (!usuario) {
+        res.status(404).json({ erro: "Aluno não encontrado." });
+        return;
+      }
+
+      // A academia precisa estar ativa e a até 200 m do aluno ($near usa o índice 2dsphere)
+      const gym = await getCollection("gyms").findOne({
+        _id: new ObjectId(gym_id),
+        ativo: true,
+        localizacao: {
+          $near: {
+            $geometry: { type: "Point", coordinates: [Number(lon), Number(lat)] },
+            $maxDistance: DISTANCIA_MAXIMA_CHECKIN_M,
+          },
+        },
+      });
+      if (!gym) {
+        const existe = await getCollection("gyms").countDocuments({ _id: new ObjectId(gym_id), ativo: true });
+        res.status(existe ? 422 : 404).json({
+          erro: existe
+            ? `Check-in recusado: você precisa estar a até ${DISTANCIA_MAXIMA_CHECKIN_M} m da academia.`
+            : "Academia não encontrada ou inativa.",
+        });
+        return;
+      }
+
+      // O _id é gerado aqui para a resposta ter o número do check-in mesmo sem a confirmação da maioria
+      const checkin = {
+        _id: new ObjectId(),
+        user_id: usuario._id,
+        gym: { gym_id: gym._id, nome: gym.nome },
+        data_hora: new Date(),
+        status: "pendente",
+      };
+
+      try {
+        await getCollection("checkins").insertOne(checkin, ESCRITA_CRITICA);
+        simularFalhaDeConfirmacao(req);
+      } catch (err: any) {
+        if (err instanceof MongoWriteConcernError) {
+          // O check-in FOI gravado no primário; só não deu para esperar as cópias.
+          res.status(202).json({
+            gravado: true,
+            confirmacao: "sem confirmação da maioria dos nós",
+            checkin_id: checkin._id,
+            aviso: "Não repita o check-in: ele já foi registrado e seria duplicado.",
+          });
+          return;
+        }
+        throw err;
+      }
+
+      res.status(201).json({
+        gravado: true,
+        confirmacao: "maioria dos nós (writeConcern majority)",
+        checkin_id: checkin._id,
+        academia: gym.nome,
+        status: checkin.status,
+      });
+    } catch (err: any) {
+      res.status(503).json({ erro: "Não foi possível registrar o check-in agora. Tente novamente.", detalhe: err.message });
     }
   }
 
@@ -40,19 +134,27 @@ export class CheckinsController {
         return;
       }
 
-      await col.updateOne({ _id: checkin._id }, { $set: { status: "validado" } });
+      // A validação define o repasse para a academia: também é escrita crítica
+      let mongodb = "gravado";
+      try {
+        await col.updateOne({ _id: checkin._id }, { $set: { status: "validado" } }, ESCRITA_CRITICA);
+      } catch (err: any) {
+        if (!(err instanceof MongoWriteConcernError)) throw err;
+        mongodb = "gravado (sem confirmação da maioria dos nós)";
+      }
 
       // O ranking é uma cópia derivada: falha no Redis não desfaz a validação.
       let ranking = "incrementado (+1)";
       try {
-        await zsetIncr(CHAVE_RANKING, checkin.gym.nome, 1);
+        if (!redisDisponivel()) throw new Error("Redis fora do ar");
+        await comLimite(zsetIncr(CHAVE_RANKING, checkin.gym.nome, 1), LIMITE_REDIS_MS);
       } catch (erro: any) {
         ranking = `falhou (${erro.message})`;
       }
 
-      res.json({ mensagem: "Acesso validado com sucesso!", mongodb: "gravado", ranking });
+      res.json({ mensagem: "Acesso validado com sucesso!", mongodb, ranking });
     } catch (err: any) {
-      res.status(500).json({ erro: err.message });
+      res.status(503).json({ erro: "Não foi possível validar o acesso agora.", detalhe: err.message });
     }
   }
 }

@@ -1,7 +1,8 @@
 import { Request, Response } from "express";
 import { getCollection } from "../database/mongo.js";
-import { getRedisClient } from "../database/redis.js";
-import { getElasticClient } from "../database/elastic.js";
+import { getRedisClient, redisDisponivel, LIMITE_REDIS_MS } from "../database/redis.js";
+import { comLimite } from "../database/limite.js";
+import { getElasticClient, LIMITE_ELASTIC_MS } from "../database/elastic.js";
 import { CHAVE_PERSONAIS } from "../scripts/seed-geo.js";
 
 // Lê ?lat=&lon=&raio_km= da URL. Devolve null se a posição não veio ou é inválida.
@@ -15,6 +16,8 @@ function lerPosicao(query: Request["query"], raioPadraoKm = 1) {
 }
 
 const ERRO_POSICAO = "Informe a posição em ?lat=&lon= (graus decimais) e, se quiser, o raio em ?raio_km= (padrão 1).";
+// A posição dos personais só existe no Redis: sem ele, a resposta certa é 503, e rápido
+const ERRO_REDIS = "Posição dos personais indisponível no momento: o Redis está fora do ar.";
 
 // Distância em linha reta entre dois pontos (fórmula de haversine), em km.
 // Só serve para mostrar o número na resposta: quem filtra e ordena é o $near.
@@ -76,7 +79,7 @@ export class PertoController {
         }),
       });
     } catch (err: any) {
-      res.status(500).json({ erro: err.message });
+      res.status(503).json({ erro: "Academias próximas indisponíveis no momento. Tente novamente em instantes.", detalhe: err.message });
     }
   }
 
@@ -91,11 +94,16 @@ export class PertoController {
     }
     const { lat, lon, raioKm } = posicao;
 
+    if (!redisDisponivel()) {
+      res.status(503).json({ erro: ERRO_REDIS });
+      return;
+    }
+
     try {
-      const resposta = (await getRedisClient().call(
+      const resposta = (await comLimite(getRedisClient().call(
         "GEOSEARCH", CHAVE_PERSONAIS, "FROMLONLAT", lon, lat,
         "BYRADIUS", raioKm, "km", "ASC", "WITHDIST"
-      )) as [string, string][];
+      ), LIMITE_REDIS_MS)) as [string, string][];
 
       res.json({
         origem: "REDIS (GEOSEARCH)",
@@ -105,7 +113,7 @@ export class PertoController {
         personais: resposta.map(([nome, km]) => ({ nome, distancia_km: Number(km) })),
       });
     } catch (err: any) {
-      res.status(500).json({ erro: err.message });
+      res.status(503).json({ erro: ERRO_REDIS, detalhe: err.message });
     }
   }
 
@@ -121,12 +129,17 @@ export class PertoController {
     }
     const { lat, lon } = posicao;
 
+    if (!redisDisponivel()) {
+      res.status(503).json({ erro: ERRO_REDIS });
+      return;
+    }
+
     try {
       // GEOADD recebe longitude ANTES da latitude; se o personal já existe, só atualiza a posição
-      await getRedisClient().geoadd(CHAVE_PERSONAIS, lon, lat, req.params.nome);
+      await comLimite(getRedisClient().geoadd(CHAVE_PERSONAIS, lon, lat, req.params.nome), LIMITE_REDIS_MS);
       res.json({ personal: req.params.nome, nova_posicao: { lat, lon } });
     } catch (err: any) {
-      res.status(500).json({ erro: err.message });
+      res.status(503).json({ erro: ERRO_REDIS, detalhe: err.message });
     }
   }
 
@@ -146,7 +159,7 @@ export class PertoController {
     const distancia = { _geo_distance: { localizacao: { lat, lon }, order: "asc", unit: "km" } };
 
     try {
-      const resposta = await getElasticClient().search({
+      const resposta = await comLimite(getElasticClient().search({
         index: "academias",
         query: {
           bool: {
@@ -158,7 +171,7 @@ export class PertoController {
           },
         },
         sort: porDistancia ? [distancia as any] : ["_score", distancia as any],
-      });
+      }, { requestTimeout: LIMITE_ELASTIC_MS, maxRetries: 0 }), LIMITE_ELASTIC_MS);
 
       res.json({
         origem: `ELASTICSEARCH (geo_distance, ordem por ${porDistancia ? "distância" : "relevância"})`,
@@ -172,7 +185,7 @@ export class PertoController {
         })),
       });
     } catch (err: any) {
-      res.status(500).json({ erro: err.message });
+      res.status(503).json({ erro: "Busca indisponível no momento: o ElasticSearch não respondeu.", detalhe: err.message });
     }
   }
 }

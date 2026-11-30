@@ -28,6 +28,15 @@ export function getRedisClient(): Redis {
   return redisClient;
 }
 
+// O ioredis guarda os comandos numa fila enquanto tenta reconectar. Se o Redis não
+// está pronto, a rota nem tenta: ela não pode ficar esperando um banco que caiu.
+export function redisDisponivel(): boolean {
+  return getRedisClient().status === "ready";
+}
+
+// Tempo máximo de espera por um comando do Redis (ele responde em menos de 1 ms quando está no ar)
+export const LIMITE_REDIS_MS = 300;
+
 export async function connectRedis(): Promise<Redis> {
   const client = getRedisClient();
   await client.ping();

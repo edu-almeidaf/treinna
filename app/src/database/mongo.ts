@@ -11,15 +11,31 @@ let database: Db | null = null;
 
 export async function connectMongo(): Promise<Db> {
   if (!client) {
-    client = new MongoClient(uri, {
+    const novoCliente = new MongoClient(uri, {
       maxPoolSize: 10,
       serverSelectionTimeoutMS: 5000,
     });
-    await client.connect();
+    // Só guarda o cliente depois de conectar: se falhar, a próxima chamada tenta de novo
+    await novoCliente.connect();
+    client = novoCliente;
     database = client.db(dbName);
     console.log(`[MongoDB] Conectado com sucesso ao banco '${dbName}'!`);
   }
   return database!;
+}
+
+// Tenta conectar até o MongoDB responder. Usado na subida da API, que pode
+// ficar pronta antes do banco: enquanto isso, as rotas respondem 503.
+export async function connectMongoComRetentativa(intervaloMs = 3000): Promise<void> {
+  for (;;) {
+    try {
+      await connectMongo();
+      return;
+    } catch (err: any) {
+      console.error(`[MongoDB] Sem conexão (${err.message}). Nova tentativa em ${intervaloMs / 1000} s.`);
+      await new Promise((r) => setTimeout(r, intervaloMs));
+    }
+  }
 }
 
 export function getDb(): Db {
