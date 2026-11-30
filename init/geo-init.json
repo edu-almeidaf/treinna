@@ -1,0 +1,10 @@
+{
+  "_comentario": "Posições iniciais (fictícias, em Guarapuava-PR) dos personal trainers parceiros que atendem fora da academia. Formato: [longitude, latitude], a mesma ordem do GeoJSON (MongoDB) e do GEOADD (Redis). As academias têm endereço fixo e já nascem com a localização no init/mongo-init.js.",
+  "personais": {
+    "Bruna": [-51.4625, -25.3940],
+    "Caio": [-51.4660, -25.3915],
+    "Daniela": [-51.4590, -25.3990],
+    "Felipe": [-51.4720, -25.3830],
+    "Renata": [-51.4400, -25.4150]
+  }
+}

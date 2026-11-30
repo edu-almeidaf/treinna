@@ -57,22 +57,22 @@ if [[ -f "$SCRIPT_DIR/init/redis-init.commands" ]]; then
     done
 fi
 
-# ── Criar o índice de busca no Elasticsearch a partir de init/elastic-init.json ─
-echo -e "${CYAN}Aguardando o Elasticsearch para criar o índice de busca...${NC}"
-INDICE_OK=0
+# ── Carregar coordenadas, índices e o índice de busca (npm run seed no app/package.json) ─
+echo -e "${CYAN}Aguardando os bancos para carregar coordenadas, índices e o índice de busca...${NC}"
+SEED_OK=0
 for i in {1..40}; do
     if curl -s -f http://localhost:9234 >/dev/null 2>&1 \
-        && docker exec nosql_app npm run seed:elastic >/dev/null 2>&1; then
-        INDICE_OK=1
+        && docker exec nosql_app npm run seed >/dev/null 2>&1; then
+        SEED_OK=1
         break
     fi
     sleep 3
 done
-if [[ "$INDICE_OK" == "1" ]]; then
-    echo -e "${GREEN}Índice de busca criado a partir dos dados do MongoDB.${NC}"
+if [[ "$SEED_OK" == "1" ]]; then
+    echo -e "${GREEN}Coordenadas, índices e índice de busca criados a partir dos dados do MongoDB.${NC}"
 else
-    echo -e "${YELLOW}[AVISO] Não foi possível criar o índice de busca agora. Com o ambiente no ar, rode:${NC}"
-    echo -e "${YELLOW}        docker exec nosql_app npm run seed:elastic${NC}"
+    echo -e "${YELLOW}[AVISO] Não foi possível carregar os dados agora. Com o ambiente no ar, rode:${NC}"
+    echo -e "${YELLOW}        docker exec nosql_app npm run seed${NC}"
 fi
 
 echo ""
@@ -83,6 +83,7 @@ echo -e "║  ${BOLD}APLICAÇÃO NODE/TYPESCRIPT (DOCKER):${NC}                 
 echo -e "║  • API Express (Hot-Reload):       ${CYAN}http://localhost:3400${NC}          ║"
 echo -e "║  • Health Check dos 3 bancos:      ${CYAN}http://localhost:3400/api/health${NC} ║"
 echo -e "║  • Planos (cache-aside):           ${CYAN}http://localhost:3400/api/plans${NC}   ║"
+echo -e "║  • Academias perto (\$near):        ${CYAN}http://localhost:3400/api/perto/academias${NC} ║"
 echo -e "${GREEN}╠══════════════════════════════════════════════════════════════════╣${NC}"
 echo -e "║  ${BOLD}INTERFACES VISUAIS (WEB):${NC}                                      ║"
 echo -e "║  • ElasticVue (Elasticsearch):     ${CYAN}http://localhost:8400${NC} (Use http://localhost:9234) ║"

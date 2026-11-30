@@ -29,7 +29,8 @@
       "modalidades": { "type": "text", "analyzer": "texto_ptbr" },
       "cidade": { "type": "keyword" },
       "ativo": { "type": "boolean" },
-      "mensalidade_base": { "type": "float" }
+      "mensalidade_base": { "type": "float" },
+      "localizacao": { "type": "geo_point" }
     }
   }
 }

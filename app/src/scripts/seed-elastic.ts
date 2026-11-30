@@ -21,6 +21,8 @@ function getElasticInitConfig() {
 }
 
 export function montarDocumentoBusca(gym: any) {
+  // GeoJSON guarda [longitude, latitude]; o geo_point do ElasticSearch recebe { lat, lon }
+  const coordenadas = gym.localizacao?.coordinates;
   return {
     gym_id: gym._id.toString(),
     nome: gym.nome,
@@ -28,6 +30,7 @@ export function montarDocumentoBusca(gym: any) {
     cidade: gym.cidade || "",
     ativo: gym.ativo === true,
     mensalidade_base: gym.mensalidade_base || 0,
+    ...(coordenadas && { localizacao: { lat: coordenadas[1], lon: coordenadas[0] } }),
   };
 }
 

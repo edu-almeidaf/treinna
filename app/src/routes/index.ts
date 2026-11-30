@@ -3,6 +3,7 @@ import gymsRoutes from "./gyms.routes.js";
 import checkinsRoutes from "./checkins.routes.js";
 import plansRoutes from "./plans.routes.js";
 import usersRoutes from "./users.routes.js";
+import pertoRoutes from "./perto.routes.js";
 import { getDb } from "../database/mongo.js";
 import { getRedisClient } from "../database/redis.js";
 import { getElasticClient } from "../database/elastic.js";
@@ -56,5 +57,6 @@ routes.use("/gyms", gymsRoutes);
 routes.use("/checkins", checkinsRoutes);
 routes.use("/users", usersRoutes);
 routes.use("/plans", plansRoutes);
+routes.use("/perto", pertoRoutes);
 
 export default routes;

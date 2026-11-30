@@ -26,6 +26,8 @@ app.get("/", (req: Request, res: Response) => {
       planos: "GET /api/plans",
       busca: "GET /api/gyms/search?q=",
       ranking: "GET /api/gyms/ranking/top",
+      academias_perto: "GET /api/perto/academias?lat=&lon=&raio_km=",
+      personais_perto: "GET /api/perto/personais?lat=&lon=&raio_km=",
     },
     interfaces_web: {
       elasticvue: "http://localhost:8400",
