@@ -130,7 +130,19 @@ flowchart LR
 * **Na Busca (Elasticsearch):** Imediatamente ao término da requisição HTTP, graças ao uso de `refresh: "wait_for"`. Sem essa flag, o dado apareceria no ciclo de refresh automático do cluster (em até 1 segundo).
 
 **2. O que acontece se a gravação no MongoDB der certo e a atualização do Elasticsearch falhar?**  
-A alteração **não é desfeita no MongoDB**, pois ele é a Fonte da Verdade. A API captura a falha em bloco `try/catch`, registra o `_id` da academia no final de uma List no Redis (`treinna:sync:pendentes`) e devolve o status `HTTP 202 Accepted` avisando que a sincronização foi agendada. Um endpoint de reprocessamento (`POST /api/gyms/sincronizacao/reprocessar`; a fila pode ser consultada em `GET /api/gyms/sincronizacao/pendentes`) desempilha os IDs da fila e reindexa os documentos lendo o estado atual do MongoDB.
+A alteração **não é desfeita no MongoDB**, pois ele é a Fonte da Verdade. A API captura a falha em bloco `try/catch`, registra o `_id` da academia no final de uma List no Redis (`treinna:sync:pendentes`) e devolve o status `HTTP 202 Accepted` avisando que a sincronização ficou pendente.
+
+**O que acontece com o dado nesse intervalo:** os bancos ficam **divergentes**. O documento antigo continua no índice `academias`, então a **busca continua mostrando o dado antigo**, diferente do que está no MongoDB:
+
+| Onde o usuário olha | O que vê depois da falha | Por quê |
+| :--- | :--- | :--- |
+| MongoDB | Dado novo | Gravação concluída no Passo 1 |
+| Tela de detalhe (`GET /api/gyms/:id`) | Dado novo | O cache foi apagado no Passo 2, então a leitura seguinte vai ao MongoDB |
+| Busca (`GET /api/gyms/search`) | **Dado antigo** | O Elasticsearch não recebeu a atualização |
+
+A divergência também afeta os **filtros** da busca, porque eles são avaliados sobre a cópia antiga: uma academia desativada (`ativo: false`) continua aparecendo nos resultados, e uma academia cuja mensalidade baixou pode ficar de fora de um `preco_max` que ela já atende. Na prática, o usuário pode ver na lista um nome ou preço e, ao abrir o detalhe, encontrar outro.
+
+**Quando a divergência termina:** só quando a pendência é reprocessada. O endpoint `POST /api/gyms/sincronizacao/reprocessar` (a fila pode ser consultada em `GET /api/gyms/sincronizacao/pendentes`) retira os IDs da fila e reindexa cada documento **lendo o estado atual do MongoDB**, não o valor da requisição que falhou. Assim, mesmo que a academia tenha sido alterada de novo nesse meio-tempo, o índice volta a ficar igual à fonte da verdade. O reprocessamento é disparado manualmente; até alguém chamá-lo, a busca continua com o dado antigo (é a consistência eventual sem prazo garantido). Se o Elasticsearch ainda estiver fora, o ID volta para o início da fila e a pendência não se perde.
 
 ---
 
@@ -213,7 +225,14 @@ curl -s "http://localhost:3400/api/gyms/$ID" | jq -c '{origem, nome: .academia.n
 # Usa o mesmo $ID do passo 7.5
 curl -s -X PATCH "http://localhost:3400/api/gyms/$ID?simular_falha=elastic" -H "Content-Type: application/json" -d '{"mensalidade_base": 99}' -w ' [%{http_code}]\n'
 curl -s http://localhost:3400/api/gyms/sincronizacao/pendentes | jq -c .
+
+# Divergência: o MongoDB (via leitura) tem o preço novo, a busca ainda tem o antigo
+curl -s "http://localhost:3400/api/gyms/$ID" | jq -c '{origem, mensalidade_base: .academia.mensalidade_base}'
+curl -s "http://localhost:3400/api/gyms/search?q=prime" | jq -c '.resultados[0] | {nome, mensalidade_base}'
+
+# Reprocessar a pendência e conferir a busca de novo
 curl -s -X POST http://localhost:3400/api/gyms/sincronizacao/reprocessar | jq -c .
+curl -s "http://localhost:3400/api/gyms/search?q=prime" | jq -c '.resultados[0] | {nome, mensalidade_base}'
 curl -s http://localhost:3400/api/gyms/sincronizacao/pendentes | jq -c '{total}'
 ```
-*Saída Esperada:* HTTP 202 com `elasticsearch: falhou (ElasticSearch fora do ar); pendência registrada`; a fila `treinna:sync:pendentes` lista 1 ID (o `$ID`); o reprocessamento retorna `{"reprocessadas_total":1,"academias_recuperadas":["Uplay Prime Guarapuava"]}` e a fila fica com `{"total":0}`.
+*Saída Esperada:* HTTP 202 com `elasticsearch: falhou (ElasticSearch fora do ar); pendência registrada`; a fila `treinna:sync:pendentes` lista 1 ID (o `$ID`). Antes do reprocessamento, a leitura retorna `{"origem":"MONGODB (CACHE MISS)","mensalidade_base":99}`, mas a busca ainda retorna `{"nome":"Uplay Prime Guarapuava","mensalidade_base":120.5}` (dado antigo, divergente). O reprocessamento retorna `{"reprocessadas_total":1,"academias_recuperadas":["Uplay Prime Guarapuava"]}`, a busca passa a retornar `"mensalidade_base":99` e a fila fica com `{"total":0}`.
