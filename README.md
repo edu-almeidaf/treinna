@@ -63,7 +63,11 @@ Para evitar conflitos com outros programas locais do Ubuntu, utilizamos portas d
 - **Detalhe de academia (cache):** `GET /api/gyms/:id`
 - **Ranking (Sorted Set):** `GET /api/gyms/ranking/top?limite=5`
 - **Escrita sincronizada:** `PATCH /api/gyms/:id`
-- Roteiro completo com saídas esperadas: [CHECKPOINT_2.md](CHECKPOINT_2.md)
+- **Academias perto (2dsphere):** `GET /api/perto/academias?lat=-25.3935&lon=-51.4620&raio_km=1`
+- **Personais perto (Redis GEO):** `GET /api/perto/personais?lat=-25.3935&lon=-51.4620&raio_km=1`
+- **Check-in com escrita crítica (`w: "majority"`):** `POST /api/checkins`
+- **Histórico do aluno (índice composto):** `GET /api/checkins/user/:id`
+- Roteiros completos com saídas esperadas: [CHECKPOINT_2.md](CHECKPOINT_2.md) e [CHECKPOINT_3.md](CHECKPOINT_3.md)
 
 ---
 
@@ -79,9 +83,9 @@ Quando você editar e salvar qualquer arquivo em `app/src/` no seu VS Code, o se
 ```
 app/src/
 ├── database/     # Conexões e helpers (mongo.ts, redis.ts, elastic.ts)
-├── controllers/  # gyms, gyms-ranking, plans, checkins, users
+├── controllers/  # gyms, gyms-ranking, plans, checkins, users, perto
 ├── routes/       # Mapeamento de rotas HTTP (index.ts agrega)
-└── scripts/      # seed-elastic.ts: carga do índice a partir do MongoDB
+└── scripts/      # seed-geo, seed-elastic, seed-carga, explain-historico e benchmark
 ```
 
 ---
@@ -93,7 +97,8 @@ Para que o professor e seus colegas consigam avaliar sua modelagem ao clonar seu
 ```
 init/
 ├── mongo-init.js          # MongoDB: coleções, validações, createIndex e dados iniciais
-├── elastic-init.json      # Elasticsearch: mappings, tipos (text/keyword) e analyzers
+├── elastic-init.json      # Elasticsearch: mappings, tipos (text/keyword/geo_point) e analyzers
+├── geo-init.json          # Redis GEO: posição inicial dos personais (carregada pelo seed:geo)
 └── redis-init.commands    # Redis: chaves de configuração, Hashes, Sets e Rankings
 ```
 

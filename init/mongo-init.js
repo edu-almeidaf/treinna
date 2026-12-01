@@ -89,7 +89,8 @@ const idMatheus = users[2]._id;
 // 4. Coleção: checkins
 // ========================================
 db.createCollection("checkins");
-db.checkins.createIndex({ "user_id": 1 });
+// O índice do histórico do aluno, { user_id: 1, data_hora: -1 }, é criado pelo
+// app/src/scripts/seed-carga.ts (npm run seed, no ./iniciar.sh). Ver CHECKPOINT_3.md, Seção 4.
 
 db.checkins.insertMany([
   { user_id: idEduardo, gym: { gym_id: idUplay, nome: "Uplay Guarapuava" }, data_hora: new Date("2026-09-10T18:30:00Z"), status: "validado" },

@@ -10,6 +10,7 @@ const DISTANCIA_MAXIMA_CHECKIN_M = 200;
 // Check-in é dado que não pode ser perdido: só confirma depois que a maioria dos nós gravou
 const ESCRITA_CRITICA = { writeConcern: { w: "majority" as const, wtimeout: 5000 } };
 const idValido = (id: unknown) => typeof id === "string" && /^[0-9a-f]{24}$/i.test(id);
+const LIMITE_HISTORICO = 20;
 
 // O MongoDB do ambiente é um nó só, que sempre confirma a maioria. Para demonstrar o
 // tratamento, ?simular_falha=confirmacao grava de verdade e depois lança o mesmo erro
@@ -22,17 +23,27 @@ function simularFalhaDeConfirmacao(req: Request) {
 }
 
 export class CheckinsController {
+  /**
+   * GET /api/checkins/user/:id
+   * A tela "Meus check-ins": os 20 mais recentes do aluno. É a consulta mais frequente do app
+   * (aberta a cada treino) e a que usa o índice { user_id: 1, data_hora: -1 }.
+   */
   static async historicoUsuario(req: Request, res: Response): Promise<void> {
+    if (!idValido(req.params.id)) {
+      res.status(400).json({ erro: "ID de aluno inválido." });
+      return;
+    }
     try {
       const col = getCollection("checkins");
       const checkins = await col
-        .find({ user_id: new ObjectId(req.params.id) })
+        .find({ user_id: new ObjectId(req.params.id) }, { projection: { carga: 0 } })
         .sort({ data_hora: -1 })
+        .limit(LIMITE_HISTORICO)
         .toArray();
 
       res.json(checkins);
     } catch (err: any) {
-      res.status(500).json({ erro: err.message });
+      res.status(503).json({ erro: "Histórico indisponível no momento. Tente novamente em instantes.", detalhe: err.message });
     }
   }
 

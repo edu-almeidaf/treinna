@@ -3,7 +3,7 @@
 **Professor:** Prof. Marcelo Marcos Vichar Junior  
 **Alunos:** Ana Clara Novak, Eduardo de Almeida Fernandes, Matheus Lorenzo Siqueira  
 
-Este Checkpoint é construído sobre o [Checkpoint 2](CHECKPOINT_2.md): cache, ranking no Redis, busca e escrita sincronizada continuam valendo. O ambiente sobe do zero com `./iniciar.sh`, que também carrega as coordenadas e cria os índices (`npm run seed` dentro do container da aplicação).
+Este Checkpoint é construído sobre o [Checkpoint 2](CHECKPOINT_2.md): cache, ranking no Redis, busca e escrita sincronizada continuam valendo. O ambiente sobe do zero com `./iniciar.sh`, que também carrega as coordenadas, a carga de teste e cria os índices (`npm run seed` dentro do container da aplicação: `seed:geo`, `seed:elastic` e `seed:carga`).
 
 ---
 
@@ -23,7 +23,7 @@ Este Checkpoint é construído sobre o [Checkpoint 2](CHECKPOINT_2.md): cache, r
 ### Onde está no código
 
 * **Coordenadas das academias:** `init/mongo-init.js` grava `localizacao` em GeoJSON em todas as academias.
-* **Índice `2dsphere`:** `app/src/scripts/seed-geo.ts` executa `db.gyms.createIndex({ localizacao: "2dsphere" })`. O `./iniciar.sh` roda `npm run seed` (`seed:geo` e depois `seed:elastic`), então o índice existe mesmo em um volume antigo do MongoDB. O mesmo script carrega a posição inicial dos personais (`init/geo-init.json`) no Redis.
+* **Índice `2dsphere`:** `app/src/scripts/seed-geo.ts` executa `db.gyms.createIndex({ localizacao: "2dsphere" })`. O `./iniciar.sh` roda `npm run seed` (que começa pelo `seed:geo`), então o índice existe mesmo em um volume antigo do MongoDB. O mesmo script carrega a posição inicial dos personais (`init/geo-init.json`) no Redis.
 * **Mapping do Elasticsearch:** `init/elastic-init.json` tem `"localizacao": { "type": "geo_point" }`.
 * **Rotas** (`app/src/controllers/perto.controller.ts`, todas recebem a posição de quem pergunta em `?lat=&lon=` e o raio em `?raio_km=`):
 
@@ -95,6 +95,73 @@ Todas as rotas que dependem da fonte da verdade capturam o erro do driver e resp
 **`PATCH /api/checkins/:id/validar`** usa o mesmo `writeConcern` e o mesmo tratamento: se a confirmação da maioria não vier, a validação continua valendo (o ranking é incrementado e a resposta indica `gravado (sem confirmação da maioria dos nós)`).
 
 > **Como demonstrar o erro de confirmação:** o MongoDB do ambiente é um nó só e sempre confirma a maioria. Com `?simular_falha=confirmacao`, a rota grava o check-in de verdade e, em seguida, lança o mesmo `MongoWriteConcernError` que o driver lança quando a maioria não confirma, para exercitar o tratamento (mesma ideia do `?simular_falha=elastic` do Checkpoint 2).
+
+---
+
+## 4. Desempenho
+
+### 4.1. Carga de teste
+
+**Script:** `app/src/scripts/seed-carga.ts`, executado por `npm run seed:carga` (o `./iniciar.sh` já roda, dentro de `npm run seed`):
+
+```bash
+docker exec nosql_app npm run seed:carga              # grava a carga (se já existe, não grava de novo)
+docker exec nosql_app npm run seed:carga -- --recriar # apaga e grava de novo
+```
+
+Grava **1.000 alunos** e **200.000 check-ins** distribuídos em um ano (nov/2025 a nov/2026), nas coleções reais `users` e `checkins`, nas 5 academias do seed. A carga leva cerca de 2 s e usa um sorteio com semente fixa: os dados são os mesmos em qualquer máquina. Os documentos são marcados com `carga: true` (para o `--recriar` apagar só eles) e os check-ins são todos históricos (`validado` ou `cancelado`), para não interferir no roteiro do Checkpoint 2, que procura o check-in `pendente` do seed. Cada aluno fica com cerca de 200 check-ins; o aluno usado nas medições é `aluno.0001@carga.treinna` (Ana Silva, 216 check-ins).
+
+### 4.2. Consulta escolhida
+
+**Histórico de check-ins do aluno**, a tela "Meus check-ins" (`GET /api/checkins/user/:id`, consulta 2 do Checkpoint 1):
+
+```js
+db.checkins.find({ user_id: <aluno> }).sort({ data_hora: -1 }).limit(20)
+```
+
+**Por que esta:** é a consulta **mais frequente** do Treinna. O aluno abre o histórico a cada treino para conferir se o check-in foi validado, e a coleção `checkins` é a que mais cresce (um documento por entrada na academia, para sempre). Sem índice, o custo dela cresce com o total de check-ins de **todos** os alunos, e não com o histórico de quem pergunta. A rota passou a devolver os 20 mais recentes (`limit(20)`), que é o que a tela mostra.
+
+### 4.3. Antes e depois: `explain("executionStats")`
+
+Resumo gerado por `docker exec nosql_app npm run -s explain` (`app/src/scripts/explain-historico.ts`), com a carga de teste:
+
+| | Sem índice (só `_id`) | `{ user_id: 1 }` | **`{ user_id: 1, data_hora: -1 }`** |
+| :--- | :--- | :--- | :--- |
+| **Etapas** | `COLLSCAN → SORT` | `IXSCAN → FETCH → SORT` | `IXSCAN → FETCH → LIMIT` |
+| **Chaves de índice examinadas** | 0 | 216 | 20 |
+| **Documentos examinados** | 200.007 (a coleção inteira) | 216 (todos os check-ins da aluna) | **20** |
+| **Devolvidos** | 20 | 20 | 20 |
+| **Tempo (`executionTimeMillis`)** | 50 ms | 1 ms | 1 ms |
+
+* **Sem índice:** o MongoDB lê os 200 mil check-ins (`COLLSCAN`) para achar os da aluna e ordena em memória (`SORT`). São 10 mil documentos examinados para cada um devolvido.
+* **Só `user_id`:** acha os 216 check-ins da aluna pelo índice, mas ainda precisa trazer todos e ordená-los em memória para pegar os 20 mais recentes.
+* **Composto `{ user_id: 1, data_hora: -1 }`:** dentro do índice, os check-ins de cada aluno já estão em ordem de data decrescente. O MongoDB lê os 20 primeiros e para (`LIMIT`): examinados = devolvidos, e não há mais `SORT`. A ordem dos campos segue a regra do Módulo 11: **primeiro o filtro de igualdade, depois a ordenação**. O tempo é igual ao do índice simples com 216 documentos, mas o simples piora conforme o histórico do aluno cresce (um aluno com três anos de treino teria mais de mil check-ins para ordenar a cada abertura da tela), enquanto o composto continua examinando 20.
+
+### 4.4. Benchmark da rota
+
+`docker exec nosql_app npm run benchmark -- "http://localhost:3400/api/checkins/user/<id da aluna>" 1000 10`: **1.000 requisições, 10 simultâneas**, contra a rota `GET /api/checkins/user/:id`, na mesma máquina e com o mesmo comando (valores de três rodadas; a medida oscila de uma rodada para outra):
+
+| | Vazão | p50 | p95 | p99 |
+| :--- | ---: | ---: | ---: | ---: |
+| **Sem índice** | ~115 req/s | ~88 ms | **~100 ms** | ~110 ms |
+| `{ user_id: 1 }` (uma rodada) | ~1.080 req/s | ~9 ms | ~14 ms | ~19 ms |
+| **Com `{ user_id: 1, data_hora: -1 }`** | **~1.300 req/s** | ~7 ms | **~12 ms** | ~17 ms |
+
+A vazão ficou cerca de **11 vezes maior** e o p95 caiu de cerca de 100 ms para cerca de 12 ms. O ganho na rota é menor que o ganho no `explain` (de 200 mil para 20 documentos) porque, com a consulta rápida, o tempo passa a ser o do resto do caminho: HTTP, Express, conversão para JSON e o servidor de desenvolvimento (`tsx watch`). Nenhum cache foi usado: o ganho é só do índice.
+
+### 4.5. Índices da coleção `checkins`
+
+```js
+db.checkins.getIndexes().map(i => i.name)
+// [ '_id_', 'user_id_1_data_hora_-1' ]
+```
+
+| Índice | Por que existe |
+| :--- | :--- |
+| `_id_` | Criado pelo MongoDB em toda coleção. É usado na validação do check-in na catraca (`PATCH /api/checkins/:id/validar`), que busca pelo `_id`. |
+| `user_id_1_data_hora_-1` | Atende a consulta escolhida: igualdade em `user_id` e ordenação por `data_hora` decrescente, sem `SORT` em memória. Criado pelo `seed-carga.ts` no `./iniciar.sh`. |
+
+O índice simples `{ user_id: 1 }`, que o `init/mongo-init.js` criava desde o Checkpoint 1, foi **removido**: ele é prefixo do composto, então toda consulta que ele atendia o composto também atende (regra do prefixo), e mantê-lo só custaria escrita a cada check-in gravado. O `seed-carga.ts` o apaga se ainda existir em um volume antigo. Nenhum outro índice foi criado: cada índice deixa a gravação do check-in (a escrita crítica da Seção 3) mais lenta, e as outras consultas sobre `checkins` não são frequentes.
 
 ---
 
@@ -241,3 +308,73 @@ HTTP 503
 {"erro":"Academias próximas indisponíveis no momento. Tente novamente em instantes."}
 {"origem":"MONGODB ($near com índice 2dsphere)","total":3}
 ```
+
+### 5.10. Carga de teste e o `explain()` sem índice
+```bash
+docker exec nosql_app npm run -s seed:carga
+docker exec nosql_mongo mongosh -u root -p root --quiet --eval 'db.getSiblingDB("treinna").checkins.dropIndex("user_id_1_data_hora_-1")'
+docker exec nosql_app npm run -s explain
+```
+*Saída Esperada:* a carga já foi gravada pelo `./iniciar.sh`; sem o índice, a consulta lê a coleção inteira.
+```
+[MongoDB] Conectado com sucesso ao banco 'treinna'!
+[Carga] Os 200.000 check-ins de teste já existem; nada a gravar (use --recriar para gravar de novo).
+[Carga] Índice { user_id: 1, data_hora: -1 } em checkins garantido.
+[MongoDB] Conexão encerrada.
+{ nIndexesWas: 2, ok: 1 }
+[MongoDB] Conectado com sucesso ao banco 'treinna'!
+consulta    checkins.find({ user_id: <Ana Silva> }).sort({ data_hora: -1 }).limit(20)
+índices     _id_
+etapas      COLLSCAN → SORT
+examinados  200007 documentos (0 chaves de índice)
+devolvidos  20
+tempo       50 ms
+[MongoDB] Conexão encerrada.
+```
+(200.007 = 200.000 da carga + 5 do seed + os 2 check-ins do passo 5.8. O tempo varia por máquina.)
+
+### 5.11. Benchmark da rota sem índice
+```bash
+ALUNO_ID=$(docker exec nosql_mongo mongosh -u root -p root --quiet --eval 'db.getSiblingDB("treinna").users.findOne({email:"aluno.0001@carga.treinna"})._id.toString()')
+docker exec nosql_app npm run -s benchmark -- "http://localhost:3400/api/checkins/user/$ALUNO_ID" 1000 10
+```
+*Saída Esperada:* (os números variam por máquina; compare com o passo 5.13)
+```
+requisições  1000 (10 ao mesmo tempo), 0 com erro
+vazão        115 requisições por segundo
+latência     média 87.6 ms
+             p50 88.8 ms · p95 99.4 ms · p99 107.5 ms
+```
+
+### 5.12. Índice simples: acha pelo índice, mas ainda ordena
+```bash
+docker exec nosql_mongo mongosh -u root -p root --quiet --eval 'db.getSiblingDB("treinna").checkins.createIndex({ user_id: 1 })'
+docker exec nosql_app npm run -s explain | grep -E "etapas|examinados"
+```
+*Saída Esperada:*
+```
+user_id_1
+etapas      IXSCAN → FETCH → SORT
+examinados  216 documentos (216 chaves de índice)
+```
+
+### 5.13. Índice composto: `explain()`, benchmark e `getIndexes()`
+```bash
+docker exec nosql_mongo mongosh -u root -p root --quiet --eval 'const c = db.getSiblingDB("treinna").checkins; c.dropIndex("user_id_1"); c.createIndex({ user_id: 1, data_hora: -1 })'
+docker exec nosql_app npm run -s explain | grep -E "etapas|examinados|devolvidos"
+docker exec nosql_app npm run -s benchmark -- "http://localhost:3400/api/checkins/user/$ALUNO_ID" 1000 10
+docker exec nosql_mongo mongosh -u root -p root --quiet --eval 'db.getSiblingDB("treinna").checkins.getIndexes().map(i => i.name)'
+```
+*Saída Esperada:* o banco examina só os 20 documentos que devolve, sem `SORT`; a vazão fica cerca de 11 vezes maior e o p95 cai para cerca de um oitavo.
+```
+user_id_1_data_hora_-1
+etapas      IXSCAN → FETCH → LIMIT
+examinados  20 documentos (20 chaves de índice)
+devolvidos  20
+requisições  1000 (10 ao mesmo tempo), 0 com erro
+vazão        1312 requisições por segundo
+latência     média 7.4 ms
+             p50 6.6 ms · p95 13.5 ms · p99 18.5 ms
+[ '_id_', 'user_id_1_data_hora_-1' ]
+```
+O ambiente termina no mesmo estado em que o `./iniciar.sh` o deixa, com o índice composto criado.

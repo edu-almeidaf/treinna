@@ -8,9 +8,12 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "seed": "npm run seed:geo && npm run seed:elastic",
+    "seed": "npm run seed:geo && npm run seed:elastic && npm run seed:carga",
     "seed:geo": "tsx src/scripts/seed-geo.ts",
-    "seed:elastic": "tsx src/scripts/seed-elastic.ts"
+    "seed:elastic": "tsx src/scripts/seed-elastic.ts",
+    "seed:carga": "tsx src/scripts/seed-carga.ts",
+    "explain": "tsx src/scripts/explain-historico.ts",
+    "benchmark": "tsx src/scripts/benchmark.ts"
   },
   "keywords": ["nosql", "mongodb", "redis", "elasticsearch", "utfpr"],
   "author": "Prof. Marcelo Vichar",
